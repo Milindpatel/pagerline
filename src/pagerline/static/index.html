@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pagerline</title>
+<style>
+  :root {
+    --bg: #0f1214; --panel: #161a1d; --line: #262c31; --text: #e6e8ea; --muted: #8b949c;
+    --red: #ff5a4f; --amber: #f2b33d; --green: #3ecf8e; --blue: #6aa8ff;
+    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-size: 14px; }
+  header { display: flex; align-items: center; gap: 16px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 16px; margin: 0; letter-spacing: .04em; }
+  header h1 span { color: var(--red); }
+  header .spacer { flex: 1; }
+  input, button { font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--muted); }
+  main { display: grid; grid-template-columns: 2fr 1fr; gap: 16px; padding: 16px 24px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  section h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 0 0 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; grid-column: 1 / -1; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 16px; }
+  .tile .v { font-size: 24px; font-variant-numeric: tabular-nums; margin-top: 4px; }
+  .tile .k { color: var(--muted); font-size: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  tr.row { cursor: pointer; }
+  tr.row:hover td { background: #1b2024; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; border: 1px solid; }
+  .triggered { color: var(--red); } .acknowledged { color: var(--amber); } .resolved { color: var(--green); }
+  .low { color: var(--muted); }
+  .muted { color: var(--muted); }
+  .actions button { padding: 3px 8px; font-size: 12px; margin-right: 4px; }
+  ol.timeline { list-style: none; padding: 0; margin: 0; max-height: 420px; overflow: auto; }
+  ol.timeline li { padding: 6px 0 6px 14px; border-left: 2px solid var(--line); position: relative; }
+  ol.timeline li::before { content: ""; position: absolute; left: -5px; top: 11px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  ol.timeline li.triggered::before, ol.timeline li.escalated::before { background: var(--red); }
+  ol.timeline li.acknowledged::before { background: var(--amber); }
+  ol.timeline li.resolved::before { background: var(--green); }
+  ol.timeline li.notified::before { background: var(--blue); }
+  .err { color: var(--red); margin-left: 8px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } .tiles { grid-template-columns: repeat(2, 1fr); } }
+</style>
+</head>
+<body>
+<header>
+  <h1><span>●</span> pagerline</h1>
+  <div class="spacer"></div>
+  <label class="muted" for="token">Admin token</label>
+  <input id="token" type="password" placeholder="dev-admin-token" size="20">
+  <button id="save">Connect</button>
+  <span id="err" class="err"></span>
+</header>
+<main>
+  <div class="tiles">
+    <div class="tile"><div class="k">Open incidents</div><div class="v" id="t-open">–</div></div>
+    <div class="tile"><div class="k">MTTA (7d)</div><div class="v" id="t-mtta">–</div></div>
+    <div class="tile"><div class="k">MTTR (7d)</div><div class="v" id="t-mttr">–</div></div>
+    <div class="tile"><div class="k">Alerts per incident</div><div class="v" id="t-dedup">–</div></div>
+  </div>
+  <section>
+    <h2>Incidents</h2>
+    <table>
+      <thead><tr><th>#</th><th>Status</th><th>Title</th><th>Service</th><th>Alerts</th><th>Assigned</th><th></th></tr></thead>
+      <tbody id="incidents"><tr><td colspan="7" class="muted">Connect with the admin token to load incidents.</td></tr></tbody>
+    </table>
+  </section>
+  <div style="display:grid; gap:16px; align-content:start">
+    <section>
+      <h2>On call now</h2>
+      <table><tbody id="oncall"></tbody></table>
+    </section>
+    <section>
+      <h2 id="detail-title">Timeline</h2>
+      <ol class="timeline" id="timeline"><li class="muted">Select an incident.</li></ol>
+    </section>
+  </div>
+</main>
+<script>
+  let token = "";
+  try { token = localStorage.getItem("pagerline.token") || ""; } catch (e) {}
+  let users = {};
+  let selected = null;
+  const $ = (id) => document.getElementById(id);
+  $("token").value = token;
+
+  async function api(path, opts = {}) {
+    const r = await fetch(path, { ...opts, headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" } });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    return r.json();
+  }
+  const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const dur = (s) => s == null ? "–" : s < 120 ? `${Math.round(s)}s` : s < 7200 ? `${Math.round(s / 60)}m` : `${(s / 3600).toFixed(1)}h`;
+  const name = (id) => users[id] || id;
+
+  async function refresh() {
+    if (!token) return;
+    try {
+      const [list, scheds, stats, us] = await Promise.all([
+        api("/v1/incidents?limit=50"), api("/v1/schedules"), api("/v1/analytics?days=7"), api("/v1/users"),
+      ]);
+      users = Object.fromEntries(us.map((u) => [u.id, u.name]));
+      $("err").textContent = "";
+      renderIncidents(list); renderOncall(scheds); renderStats(stats, list);
+      if (selected) showIncident(selected);
+    } catch (e) { $("err").textContent = e.message; }
+  }
+
+  function renderIncidents(list) {
+    $("incidents").innerHTML = list.length ? list.map((i) => `
+      <tr class="row" data-id="${i.id}">
+        <td class="muted">${i.number}</td>
+        <td><span class="pill ${i.status}">${i.status}</span> ${i.urgency === "low" ? '<span class="pill low">low</span>' : ""}</td>
+        <td>${esc(i.title)}</td><td class="muted">${esc(i.service_name)}</td><td>${i.alert_count}</td>
+        <td>${i.assigned_to.map(name).map(esc).join(", ") || '<span class="muted">nobody</span>'}</td>
+        <td class="actions">${i.status === "resolved" ? "" : `
+          ${i.status === "triggered" ? `<button data-act="acknowledge" data-id="${i.id}">Ack</button><button data-act="escalate" data-id="${i.id}">Escalate</button>` : ""}
+          <button data-act="resolve" data-id="${i.id}">Resolve</button>`}</td>
+      </tr>`).join("") : '<tr><td colspan="7" class="muted">No incidents. Quiet night.</td></tr>';
+  }
+
+  function renderOncall(scheds) {
+    $("oncall").innerHTML = scheds.map((s) => `<tr><td>${esc(s.name)}</td><td>${s.oncall_now ? esc(name(s.oncall_now)) : '<span class="triggered">gap</span>'}</td></tr>`).join("")
+      || '<tr><td class="muted">No schedules yet.</td></tr>';
+  }
+
+  function renderStats(stats, list) {
+    const svc = stats.services.filter((s) => s.incidents > 0);
+    const avg = (k) => { const v = svc.map((s) => s[k]).filter((x) => x != null); return v.length ? v.reduce((a, b) => a + b) / v.length : null; };
+    $("t-open").textContent = list.filter((i) => i.status !== "resolved").length;
+    $("t-mtta").textContent = dur(avg("mtta_seconds"));
+    $("t-mttr").textContent = dur(avg("mttr_seconds"));
+    $("t-dedup").textContent = stats.dedup_ratio ?? "–";
+  }
+
+  async function showIncident(id) {
+    selected = id;
+    const inc = await api(`/v1/incidents/${id}`);
+    $("detail-title").textContent = `Timeline · #${inc.number}`;
+    $("timeline").innerHTML = inc.log.map((e) => `
+      <li class="${e.kind}"><div>${esc(e.message).replace(/usr_[0-9a-f]{16}/g, (id) => esc(name(id)))}</div><div class="muted">${new Date(e.at).toLocaleString()} · ${e.kind}</div></li>`).join("");
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const btn = ev.target.closest("button[data-act]");
+    if (btn) {
+      ev.stopPropagation();
+      try { await api(`/v1/incidents/${btn.dataset.id}/${btn.dataset.act}`, { method: "POST", body: "{}" }); await refresh(); }
+      catch (e) { $("err").textContent = e.message; }
+      return;
+    }
+    const row = ev.target.closest("tr.row");
+    if (row) showIncident(row.dataset.id).catch((e) => ($("err").textContent = e.message));
+  });
+  $("save").onclick = () => {
+    token = $("token").value.trim();
+    try { localStorage.setItem("pagerline.token", token); } catch (e) {}
+    refresh();
+  };
+  refresh();
+  setInterval(refresh, 5000);
+</script>
+</body>
+</html>
